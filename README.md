@@ -15,19 +15,20 @@ messages:
 I'll Be Back - Ping [UN1QU3M2G] n/x - REPLY: OK
 ```
 
-## Contents
+## Package
 
-| File                  | Type           | Loaded via       |
-| --------------------- | -------------- | ---------------- |
-| `src/ill-be-back.ts`  | runtime plugin | `opencode.json`  |
-| `src/ill-be-back.tsx` | TUI sidebar    | `tui.json`       |
+The npm package exports both OpenCode entrypoints:
+
+| Export     | Type           | Loaded via      |
+| ---------- | -------------- | --------------- |
+| `./server` | runtime plugin | `opencode.json` |
+| `./tui`    | TUI sidebar    | `tui.json`      |
 
 Shared state is written to `~/.config/opencode/ill-be-back-state.json`.
 
 ## Install
 
-Everything lives under your global config dir: `~/.config/opencode/`
-(Windows: `%USERPROFILE%\.config\opencode\`).
+OpenCode installs npm plugins automatically at startup.
 
 ### 1. Register the runtime plugin
 
@@ -53,7 +54,7 @@ Edit `~/.config/opencode/tui.json`:
 
 ### 3. Restart OpenCode
 
-Plugin files load at startup. Fully quit and restart.
+Plugins load at startup. Fully quit and restart.
 
 > Prefer letting an agent do this? See [Install with an LLM](#install-with-an-llm).
 
@@ -114,9 +115,16 @@ Pricing for the savings display is pulled best-effort from
 [models.dev](https://models.dev). If it is unreachable, savings simply show `0.00`
 and pings/tests still run.
 
+## Development
+
+```sh
+npm pack
+npm publish --access public
+```
+
 ## Notes
 
-- Restart OpenCode after editing any plugin file or constant.
+- Restart OpenCode after updating plugin config or package versions.
 - `/illbeback` only resets the away cycle; session/total counters persist in
   `ill-be-back-state.json`.
 - Synthetic ping text is hidden from the model history but still warms the cache.
