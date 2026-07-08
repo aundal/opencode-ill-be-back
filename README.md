@@ -36,7 +36,7 @@ Edit `~/.config/opencode/opencode.json`:
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["@aundal/opencode-ill-be-back@https://github.com/aundal/opencode-ill-be-back/releases/download/v1.0.3/aundal-opencode-ill-be-back-1.0.3.tgz"]
+  "plugin": ["@aundal/ill-be-back@latest"]
 }
 ```
 
@@ -47,7 +47,7 @@ Edit `~/.config/opencode/tui.json`:
 ```json
 {
   "$schema": "https://opencode.ai/tui.json",
-  "plugin": ["@aundal/opencode-ill-be-back@https://github.com/aundal/opencode-ill-be-back/releases/download/v1.0.3/aundal-opencode-ill-be-back-1.0.3.tgz"]
+  "plugin": ["@aundal/ill-be-back@latest"]
 }
 ```
 

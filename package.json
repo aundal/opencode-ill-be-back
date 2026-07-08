@@ -1,5 +1,5 @@
 {
-  "name": "@aundal/opencode-ill-be-back",
+  "name": "@aundal/ill-be-back",
   "version": "1.0.3",
   "description": "OpenCode plugin that keeps the active session cache warm while you are away.",
   "license": "MIT",
