@@ -1,0 +1,38 @@
+{
+  "name": "@aundal/opencode-ill-be-back",
+  "version": "1.0.1",
+  "description": "OpenCode plugin that keeps the active session cache warm while you are away.",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aundal/opencode-ill-be-back.git"
+  },
+  "homepage": "https://github.com/aundal/opencode-ill-be-back#readme",
+  "bugs": {
+    "url": "https://github.com/aundal/opencode-ill-be-back/issues"
+  },
+  "exports": {
+    "./server": "./src/server.ts",
+    "./tui": "./src/tui.ts"
+  },
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "prompt-cache"
+  ],
+  "peerDependencies": {
+    "@opencode-ai/plugin": ">=1.4.0",
+    "@opentui/core": ">=0.4.0",
+    "@opentui/solid": ">=0.4.0",
+    "solid-js": ">=1.9.0"
+  },
+  "engines": {
+    "opencode": ">=1.4.0"
+  }
+}

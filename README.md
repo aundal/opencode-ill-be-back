@@ -29,56 +29,29 @@ Shared state is written to `~/.config/opencode/ill-be-back-state.json`.
 Everything lives under your global config dir: `~/.config/opencode/`
 (Windows: `%USERPROFILE%\.config\opencode\`).
 
-### 1. Copy the plugin files
-
-Place both files in the global plugin directory:
-
-```
-~/.config/opencode/plugins/ill-be-back.ts
-~/.config/opencode/plugins/ill-be-back.tsx
-```
-
-### 2. Add dependencies
-
-The TUI sidebar needs Solid + OpenTUI. Create or edit
-`~/.config/opencode/package.json`:
-
-```json
-{
-  "dependencies": {
-    "@opencode-ai/plugin": "1.4.7",
-    "@opentui/core": "0.4.0",
-    "@opentui/solid": "0.4.0",
-    "solid-js": "1.9.13"
-  }
-}
-```
-
-OpenCode runs `bun install` on startup to install these.
-
-### 3. Register the runtime plugin
+### 1. Register the runtime plugin
 
 Edit `~/.config/opencode/opencode.json`:
 
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["./plugins/ill-be-back.ts"]
+  "plugin": ["@aundal/opencode-ill-be-back@latest"]
 }
 ```
 
-### 4. Register the TUI sidebar
+### 2. Register the TUI sidebar
 
 Edit `~/.config/opencode/tui.json`:
 
 ```json
 {
   "$schema": "https://opencode.ai/tui.json",
-  "plugin": ["./plugins/ill-be-back.tsx"]
+  "plugin": ["@aundal/opencode-ill-be-back@latest"]
 }
 ```
 
-### 5. Restart OpenCode
+### 3. Restart OpenCode
 
 Plugin files load at startup. Fully quit and restart.
 
