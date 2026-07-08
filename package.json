@@ -1,9 +1,10 @@
 {
   "name": "@aundal/ill-be-back",
-  "version": "1.0.3",
+  "version": "1.0.5",
   "description": "OpenCode plugin that keeps the active session cache warm while you are away.",
   "license": "MIT",
   "type": "module",
+  "main": "./src/server.ts",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/aundal/opencode-ill-be-back.git"
@@ -13,8 +14,9 @@
     "url": "https://github.com/aundal/opencode-ill-be-back/issues"
   },
   "exports": {
-    "./server": "./src/server.ts",
-    "./tui": "./src/tui.ts"
+    ".": "./src/ill-be-back.ts",
+    "./server": "./src/ill-be-back.ts",
+    "./tui": "./src/ill-be-back.tsx"
   },
   "files": [
     "src",

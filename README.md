@@ -21,6 +21,7 @@ The npm package exports both OpenCode entrypoints:
 
 | Export     | Type           | Loaded via      |
 | ---------- | -------------- | --------------- |
+| `.`        | runtime plugin | `opencode.json` |
 | `./server` | runtime plugin | `opencode.json` |
 | `./tui`    | TUI sidebar    | `tui.json`      |
 
