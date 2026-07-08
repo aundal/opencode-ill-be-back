@@ -1,6 +1,6 @@
 {
   "name": "@aundal/opencode-ill-be-back",
-  "version": "1.0.1",
+  "version": "1.0.3",
   "description": "OpenCode plugin that keeps the active session cache warm while you are away.",
   "license": "MIT",
   "type": "module",
@@ -26,11 +26,12 @@
     "opencode-plugin",
     "prompt-cache"
   ],
+  "dependencies": {
+    "@opentui/solid": "0.4.0",
+    "solid-js": "1.9.12"
+  },
   "peerDependencies": {
-    "@opencode-ai/plugin": ">=1.4.0",
-    "@opentui/core": ">=0.4.0",
-    "@opentui/solid": ">=0.4.0",
-    "solid-js": ">=1.9.0"
+    "@opencode-ai/plugin": ">=1.4.0"
   },
   "engines": {
     "opencode": ">=1.4.0"
