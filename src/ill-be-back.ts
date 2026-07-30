@@ -19,6 +19,7 @@ const SHORT_TIMER_KEY = "__sidebarShortTimer";
 const ACTIVE_SESSION_KEY = "__activeSessionID";
 const ACTION_KEY = "__illBeBackAction";
 const ACTION_ID_KEY = "__illBeBackActionID";
+const ACTION_SESSION_ID_KEY = "__illBeBackActionSessionID";
 const SESSION_PING_COUNT_KEY = "__illBeBackSessionPingCount";
 const TOTAL_PING_COUNT_KEY = "__illBeBackTotalPingCount";
 const SESSION_SAVINGS_KEY = "__illBeBackSessionSavingsUsd";
@@ -37,6 +38,39 @@ const PING_PREFIX = `I'll Be Back - Ping ${PING_MARKER} `;
 const TEST_PREFIX = `I'll Be Back - Timeout Test ${PING_MARKER} `;
 
 type SharedState = Record<string, string>;
+
+type SessionRuntime = {
+  activeModel: { providerID: string; modelID: string } | null;
+  currentContextSize: number;
+  secondsUntilNextPing: number;
+  countdownLive: boolean;
+  awayModeActive: boolean;
+  pingCount: number;
+  maxPings: number;
+  currentStatus: string;
+  sessionPingCount: number;
+  sessionSavingsUsd: number;
+  pendingReturnSavings: boolean;
+  lastPingLabel: string;
+  lastPingTime: string;
+  lastPingProof: string;
+  awaitingPingUserEcho: boolean;
+  lastPingUserMessageID: string | null;
+  lastTimeoutTestUserMessageID: string | null;
+  pingInFlight: boolean;
+  baselineContextTokens: number;
+  lastRealAssistantPromptTokens: number;
+  timeoutTestActive: boolean;
+  timeoutTestInFlight: boolean;
+  timeoutTestDelayMinutes: number;
+  timeoutTestStepMinutes: number;
+  timeoutTestCountdownSeconds: number;
+  timeoutTestLastCached: boolean | null;
+  timeoutTestLastDelayMinutes: number;
+  timeoutTestFirstMissMinutes: number;
+  timeoutTestBestCachedMinutes: number;
+  timeoutTestBaselineTokens: number;
+};
 
 type ModelCost = {
   input: number;
@@ -106,6 +140,19 @@ function getMessageText(message: any): string {
   return "";
 }
 
+function getIllBeBackKind(message: any): "ping" | "test" | undefined {
+  const parts = Array.isArray(message?.parts) ? message.parts : [];
+  for (const part of parts) {
+    if (part?.type !== "text") continue;
+    if (part?.metadata?.illBeBack === "ping" || part?.metadata?.illBeBack === "test") return part.metadata.illBeBack;
+  }
+
+  const text = getMessageText(message);
+  if (text.startsWith(PING_PREFIX)) return "ping";
+  if (text.startsWith(TEST_PREFIX)) return "test";
+  return undefined;
+}
+
 function sessionDataKey(sessionID: string, key: string): string {
   return `${SESSION_DATA_PREFIX}${sessionID}:${key}`;
 }
@@ -113,6 +160,7 @@ function sessionDataKey(sessionID: string, key: string): string {
 class IllBeBackController {
   private readonly client: any;
   private readonly state: SharedState;
+  private readonly sessionRuntimes = new Map<string, SessionRuntime>();
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private activeSessionID: string | null;
   private activeModel: { providerID: string; modelID: string } | null = null;
@@ -165,7 +213,10 @@ class IllBeBackController {
     this.lastRealAssistantPromptTokens = Number.parseInt(this.state[LAST_REAL_ASSISTANT_PROMPT_KEY] ?? "0", 10) || 0;
     this.measuredTimeoutSeconds = Number.parseInt(this.state[TEST_TIMEOUT_SECONDS_KEY] ?? "0", 10) || 0;
     this.secondsUntilNextPing = this.getIntervalSeconds();
-    if (this.activeSessionID) this.loadSessionAccounting(this.activeSessionID, true);
+    if (this.activeSessionID) {
+      this.loadSessionAccounting(this.activeSessionID, true);
+      this.sessionRuntimes.set(this.activeSessionID, this.captureRuntime());
+    }
     this.writeState();
   }
 
@@ -191,6 +242,7 @@ class IllBeBackController {
     }
 
     if (event?.type === "message.updated" && info) {
+      const previousActiveSessionID = this.activeSessionID;
       this.captureMessage(info);
 
       if (info.role === "assistant" && typeof info.tokens?.input === "number" && info.tokens.input > 0) {
@@ -207,29 +259,32 @@ class IllBeBackController {
           this.totalSavingsUsd += savings;
           this.pendingReturnSavings = false;
         }
-        this.writeState();
       }
 
-      if (info.role === "user" && this.awayModeActive) {
-        if (
-          (typeof info.id === "string" && this.lastPingUserMessageID === info.id) ||
-          this.awaitingPingUserEcho
-        ) {
-          return;
+      if (info.role === "user") {
+        const messageID = typeof info.id === "string" ? info.id : null;
+        const illBeBackKind = getIllBeBackKind(info);
+        if (illBeBackKind === "ping") {
+          this.lastPingUserMessageID = messageID;
+        } else if (illBeBackKind === "test") {
+          this.lastTimeoutTestUserMessageID = messageID;
+        } else if (this.awayModeActive && !((messageID && this.lastPingUserMessageID === messageID) || this.awaitingPingUserEcho)) {
+          this.awayModeActive = false;
+          this.countdownLive = false;
+          this.secondsUntilNextPing = this.getIntervalSeconds();
+          this.currentStatus = "Idle";
+          this.pendingReturnSavings = this.pingCount > 0;
         }
-
-        const text = getMessageText(info);
-        if (text.startsWith(PING_PREFIX)) {
-          return;
-        }
-
-        this.awayModeActive = false;
-        this.countdownLive = false;
-        this.secondsUntilNextPing = this.getIntervalSeconds();
-        this.currentStatus = "Idle";
-        this.pendingReturnSavings = this.pingCount > 0;
-        this.writeState();
       }
+
+      this.storeCurrentRuntime();
+      if (previousActiveSessionID && previousActiveSessionID !== this.activeSessionID) {
+        this.activeSessionID = previousActiveSessionID;
+        const runtime = this.sessionRuntimes.get(previousActiveSessionID);
+        if (runtime) this.applyRuntime(runtime);
+      }
+
+      this.writeState();
     }
 
     if (event?.type === "session.deleted" || event?.type === "server.instance.disposed") {
@@ -268,12 +323,131 @@ class IllBeBackController {
   }
 
   private activateSession(sessionID: string): void {
-    if (this.activeSessionID === sessionID) return;
-    this.saveSessionAccounting();
+    if (this.activeSessionID === sessionID) {
+      if (!this.sessionRuntimes.has(sessionID)) this.sessionRuntimes.set(sessionID, this.captureRuntime());
+      return;
+    }
+
+    this.storeCurrentRuntime();
     this.activeSessionID = sessionID;
     this.state[ACTIVE_SESSION_KEY] = sessionID;
-    this.loadSessionAccounting(sessionID);
-    this.resetAwayCycle();
+    const runtime = this.sessionRuntimes.get(sessionID) ?? this.createRuntime(sessionID);
+    this.sessionRuntimes.set(sessionID, runtime);
+    this.applyRuntime(runtime);
+  }
+
+  private createRuntime(sessionID: string): SessionRuntime {
+    const countKey = sessionDataKey(sessionID, SESSION_PING_COUNT_KEY);
+    const savingsKey = sessionDataKey(sessionID, SESSION_SAVINGS_KEY);
+    const baselineKey = sessionDataKey(sessionID, BASELINE_CONTEXT_KEY);
+    const lastPromptKey = sessionDataKey(sessionID, LAST_REAL_ASSISTANT_PROMPT_KEY);
+
+    return {
+      activeModel: null,
+      currentContextSize: 0,
+      secondsUntilNextPing: this.getIntervalSeconds(),
+      countdownLive: false,
+      awayModeActive: false,
+      pingCount: 0,
+      maxPings: DEFAULT_MAX_PINGS,
+      currentStatus: "Idle",
+      sessionPingCount: Number.parseInt(this.state[countKey] ?? "0", 10) || 0,
+      sessionSavingsUsd: Number.parseFloat(this.state[savingsKey] ?? "0") || 0,
+      pendingReturnSavings: false,
+      lastPingLabel: "-",
+      lastPingTime: "-",
+      lastPingProof: "-",
+      awaitingPingUserEcho: false,
+      lastPingUserMessageID: null,
+      lastTimeoutTestUserMessageID: null,
+      pingInFlight: false,
+      baselineContextTokens: Number.parseInt(this.state[baselineKey] ?? "0", 10) || 0,
+      lastRealAssistantPromptTokens: Number.parseInt(this.state[lastPromptKey] ?? "0", 10) || 0,
+      timeoutTestActive: false,
+      timeoutTestInFlight: false,
+      timeoutTestDelayMinutes: DEFAULT_TEST_DELAY_MINUTES,
+      timeoutTestStepMinutes: DEFAULT_TEST_DELAY_MINUTES,
+      timeoutTestCountdownSeconds: 0,
+      timeoutTestLastCached: null,
+      timeoutTestLastDelayMinutes: 0,
+      timeoutTestFirstMissMinutes: 0,
+      timeoutTestBestCachedMinutes: 0,
+      timeoutTestBaselineTokens: 0,
+    };
+  }
+
+  private captureRuntime(): SessionRuntime {
+    return {
+      activeModel: this.activeModel,
+      currentContextSize: this.currentContextSize,
+      secondsUntilNextPing: this.secondsUntilNextPing,
+      countdownLive: this.countdownLive,
+      awayModeActive: this.awayModeActive,
+      pingCount: this.pingCount,
+      maxPings: this.maxPings,
+      currentStatus: this.currentStatus,
+      sessionPingCount: this.sessionPingCount,
+      sessionSavingsUsd: this.sessionSavingsUsd,
+      pendingReturnSavings: this.pendingReturnSavings,
+      lastPingLabel: this.lastPingLabel,
+      lastPingTime: this.lastPingTime,
+      lastPingProof: this.lastPingProof,
+      awaitingPingUserEcho: this.awaitingPingUserEcho,
+      lastPingUserMessageID: this.lastPingUserMessageID,
+      lastTimeoutTestUserMessageID: this.lastTimeoutTestUserMessageID,
+      pingInFlight: this.pingInFlight,
+      baselineContextTokens: this.baselineContextTokens,
+      lastRealAssistantPromptTokens: this.lastRealAssistantPromptTokens,
+      timeoutTestActive: this.timeoutTestActive,
+      timeoutTestInFlight: this.timeoutTestInFlight,
+      timeoutTestDelayMinutes: this.timeoutTestDelayMinutes,
+      timeoutTestStepMinutes: this.timeoutTestStepMinutes,
+      timeoutTestCountdownSeconds: this.timeoutTestCountdownSeconds,
+      timeoutTestLastCached: this.timeoutTestLastCached,
+      timeoutTestLastDelayMinutes: this.timeoutTestLastDelayMinutes,
+      timeoutTestFirstMissMinutes: this.timeoutTestFirstMissMinutes,
+      timeoutTestBestCachedMinutes: this.timeoutTestBestCachedMinutes,
+      timeoutTestBaselineTokens: this.timeoutTestBaselineTokens,
+    };
+  }
+
+  private applyRuntime(runtime: SessionRuntime): void {
+    this.activeModel = runtime.activeModel;
+    this.currentContextSize = runtime.currentContextSize;
+    this.secondsUntilNextPing = runtime.secondsUntilNextPing;
+    this.countdownLive = runtime.countdownLive;
+    this.awayModeActive = runtime.awayModeActive;
+    this.pingCount = runtime.pingCount;
+    this.maxPings = runtime.maxPings;
+    this.currentStatus = runtime.currentStatus;
+    this.sessionPingCount = runtime.sessionPingCount;
+    this.sessionSavingsUsd = runtime.sessionSavingsUsd;
+    this.pendingReturnSavings = runtime.pendingReturnSavings;
+    this.lastPingLabel = runtime.lastPingLabel;
+    this.lastPingTime = runtime.lastPingTime;
+    this.lastPingProof = runtime.lastPingProof;
+    this.awaitingPingUserEcho = runtime.awaitingPingUserEcho;
+    this.lastPingUserMessageID = runtime.lastPingUserMessageID;
+    this.lastTimeoutTestUserMessageID = runtime.lastTimeoutTestUserMessageID;
+    this.pingInFlight = runtime.pingInFlight;
+    this.baselineContextTokens = runtime.baselineContextTokens;
+    this.lastRealAssistantPromptTokens = runtime.lastRealAssistantPromptTokens;
+    this.timeoutTestActive = runtime.timeoutTestActive;
+    this.timeoutTestInFlight = runtime.timeoutTestInFlight;
+    this.timeoutTestDelayMinutes = runtime.timeoutTestDelayMinutes;
+    this.timeoutTestStepMinutes = runtime.timeoutTestStepMinutes;
+    this.timeoutTestCountdownSeconds = runtime.timeoutTestCountdownSeconds;
+    this.timeoutTestLastCached = runtime.timeoutTestLastCached;
+    this.timeoutTestLastDelayMinutes = runtime.timeoutTestLastDelayMinutes;
+    this.timeoutTestFirstMissMinutes = runtime.timeoutTestFirstMissMinutes;
+    this.timeoutTestBestCachedMinutes = runtime.timeoutTestBestCachedMinutes;
+    this.timeoutTestBaselineTokens = runtime.timeoutTestBaselineTokens;
+  }
+
+  private storeCurrentRuntime(): void {
+    if (!this.activeSessionID) return;
+    this.saveSessionAccounting();
+    this.sessionRuntimes.set(this.activeSessionID, this.captureRuntime());
   }
 
   private loadSessionAccounting(sessionID: string, allowFlatMigration = false): void {
@@ -319,14 +493,38 @@ class IllBeBackController {
   private async onTick(): Promise<void> {
     this.processAction();
 
+    this.storeCurrentRuntime();
+    const sessionIDs = new Set<string>();
+    for (const [sessionID, runtime] of this.sessionRuntimes) {
+      if (runtime.awayModeActive || runtime.timeoutTestActive || sessionID === this.activeSessionID) {
+        sessionIDs.add(sessionID);
+      }
+    }
+
+    for (const sessionID of sessionIDs) {
+      const runtime = this.sessionRuntimes.get(sessionID);
+      if (!runtime) continue;
+      const previousActiveSessionID = this.activeSessionID;
+      this.activeSessionID = sessionID;
+      this.applyRuntime(runtime);
+      await this.onSessionTick();
+      this.storeCurrentRuntime();
+      this.activeSessionID = previousActiveSessionID;
+    }
+
+    const activeRuntime = this.activeSessionID ? this.sessionRuntimes.get(this.activeSessionID) : undefined;
+    if (activeRuntime) this.applyRuntime(activeRuntime);
+    this.writeState();
+  }
+
+  private async onSessionTick(): Promise<void> {
+
     if (this.timeoutTestActive) {
       await this.onTimeoutTestTick();
-      this.writeState();
       return;
     }
 
     if (!this.countdownLive) {
-      this.writeState();
       return;
     }
 
@@ -336,7 +534,6 @@ class IllBeBackController {
 
     if (this.awayModeActive && this.secondsUntilNextPing <= 0) {
       if (this.pingInFlight) {
-        this.writeState();
         return;
       }
 
@@ -344,12 +541,10 @@ class IllBeBackController {
         this.awayModeActive = false;
         this.countdownLive = false;
         this.currentStatus = "Cache lost!?";
-        this.writeState();
         return;
       }
 
       await this.sendPing();
-      this.writeState();
       return;
     }
 
@@ -359,19 +554,22 @@ class IllBeBackController {
     } else {
       this.currentStatus = "Idle";
     }
-
-    this.writeState();
   }
 
   private processAction(): void {
     const next = loadState();
     const actionID = next[ACTION_ID_KEY] ?? "";
     const action = next[ACTION_KEY] ?? "";
+    const actionSessionID = next[ACTION_SESSION_ID_KEY] ?? "";
     if (!actionID || !action || actionID === this.lastActionID) return;
+    if ((action === "start" || action.startsWith("start:") || action === "test" || action === "reset") && actionSessionID && this.activeSessionID !== actionSessionID) {
+      return;
+    }
 
     this.lastActionID = actionID;
     this.state[ACTION_ID_KEY] = actionID;
     this.state[ACTION_KEY] = action;
+    this.state[ACTION_SESSION_ID_KEY] = actionSessionID;
     if (action === "toggle") {
       const visible = this.state[VISIBLE_KEY] !== "false";
       this.state[VISIBLE_KEY] = visible ? "false" : "true";
@@ -437,8 +635,13 @@ class IllBeBackController {
           parts: [
             {
               type: "text",
-              text: `${PING_PREFIX}${pingNumber}/${this.maxPings} - REPLY: OK`,
+              text: ".",
               synthetic: true,
+              metadata: {
+                illBeBack: "ping",
+                label: `${pingNumber}/${this.maxPings}`,
+                marker: PING_MARKER,
+              },
             },
           ],
         },
@@ -465,7 +668,8 @@ class IllBeBackController {
       const requestCost = await this.calculatePromptCost(pingInfo);
       const pingCost = await this.calculatePingCacheCost(pingInfo);
       this.awaitingPingUserEcho = false;
-      this.lastPingUserMessageID = typeof pingInfo?.parentID === "string" ? pingInfo.parentID : null;
+      this.lastPingUserMessageID = this.lastPingUserMessageID ?? (typeof pingInfo?.parentID === "string" ? pingInfo.parentID : null);
+      await this.deleteSyntheticUserMessage(this.lastPingUserMessageID);
 
       this.pingCount += 1;
       this.sessionPingCount += 1;
@@ -541,8 +745,13 @@ class IllBeBackController {
           parts: [
             {
               type: "text",
-              text: `${TEST_PREFIX}${formatMinutes(delay)} - REPLY: OK`,
+              text: ".",
               synthetic: true,
+              metadata: {
+                illBeBack: "test",
+                delay: formatMinutes(delay),
+                marker: PING_MARKER,
+              },
             },
           ],
         },
@@ -553,7 +762,8 @@ class IllBeBackController {
       }
 
       const info = response?.data?.info;
-      this.lastTimeoutTestUserMessageID = typeof info?.parentID === "string" ? info.parentID : null;
+      this.lastTimeoutTestUserMessageID = this.lastTimeoutTestUserMessageID ?? (typeof info?.parentID === "string" ? info.parentID : null);
+      await this.deleteSyntheticUserMessage(this.lastTimeoutTestUserMessageID);
       const cacheRead = typeof info?.tokens?.cache?.read === "number" ? info.tokens.cache.read : 0;
       const cached = this.isMeaningfullyCached(cacheRead);
       this.timeoutTestLastCached = cached;
@@ -597,6 +807,23 @@ class IllBeBackController {
     const preservedTokens = Math.min(this.baselineContextTokens, cacheRead);
     if (!cost || preservedTokens <= 0) return 0;
     return preservedTokens * ((cost.input - cost.cache_read) / 1_000_000);
+  }
+
+  private async deleteSyntheticUserMessage(messageID: string | null): Promise<void> {
+    if (!this.activeSessionID || !messageID) return;
+
+    try {
+      await this.client.session.deleteMessage({
+        path: { sessionID: this.activeSessionID, messageID },
+      });
+    } catch {
+      try {
+        await this.client.session.deleteMessage({
+          sessionID: this.activeSessionID,
+          messageID,
+        });
+      } catch {}
+    }
   }
 
   private isPingAssistantMessage(message: any): boolean {
@@ -734,13 +961,21 @@ class IllBeBackController {
       : this.measuredTimeoutSeconds > 0
         ? [`Timeout: ${formatMinutes(this.measuredTimeoutSeconds / 60)} safe`]
         : [];
-    this.state[STATUS_KEY] = [...debugLines, ...pendingLine, ...testLines, `Session: ${formatUsd(this.sessionSavingsUsd)} USD (${this.sessionPingCount} pings)`, `Total: ${formatUsd(this.totalSavingsUsd)} USD (${this.totalPingCount} pings)`].join("\n");
-    this.state[COUNTDOWN_KEY] = this.timeoutTestActive
+    const status = [...debugLines, ...pendingLine, ...testLines, `Session: ${formatUsd(this.sessionSavingsUsd)} USD (${this.sessionPingCount} pings)`, `Total: ${formatUsd(this.totalSavingsUsd)} USD (${this.totalPingCount} pings)`].join("\n");
+    const countdown = this.timeoutTestActive
       ? (this.state[SHORT_TIMER_KEY] === "true" ? formatShortCountdown(this.timeoutTestCountdownSeconds) : formatFullCountdown(this.timeoutTestCountdownSeconds))
       : this.countdownLive
       ? (this.state[SHORT_TIMER_KEY] === "true" ? formatShortCountdown(this.secondsUntilNextPing) : formatFullCountdown(this.secondsUntilNextPing))
       : "-:--";
-    this.state[INDICATOR_KEY] = this.timeoutTestActive ? "🧪" : this.awayModeActive ? `🟢 ${Math.max(0, this.maxPings - this.pingCount)}` : "⚫";
+    const indicator = this.timeoutTestActive ? "● test" : this.awayModeActive ? `● ${Math.max(0, this.maxPings - this.pingCount)}` : "●";
+    this.state[STATUS_KEY] = status;
+    this.state[COUNTDOWN_KEY] = countdown;
+    this.state[INDICATOR_KEY] = indicator;
+    if (this.activeSessionID) {
+      this.state[sessionDataKey(this.activeSessionID, STATUS_KEY)] = status;
+      this.state[sessionDataKey(this.activeSessionID, COUNTDOWN_KEY)] = countdown;
+      this.state[sessionDataKey(this.activeSessionID, INDICATOR_KEY)] = indicator;
+    }
     if (!this.state[VISIBLE_KEY]) this.state[VISIBLE_KEY] = "true";
     if (!this.state[SHORT_TIMER_KEY]) this.state[SHORT_TIMER_KEY] = "false";
     if (this.activeSessionID) this.state[ACTIVE_SESSION_KEY] = this.activeSessionID;
