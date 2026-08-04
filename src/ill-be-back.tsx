@@ -125,7 +125,7 @@ function SidebarView(props: { api: any; sessionID?: string }) {
 
   const theme = () => props.api.theme.current;
   const lines = createMemo(() => (state().status || DEFAULT_STATUS).split("\n").filter(Boolean));
-  const visible = createMemo(() => state().visible !== false && props.api.kv?.get?.(VISIBLE_KV_KEY, true) !== false);
+  const visible = createMemo(() => state().visible !== false);
   const indicatorColor = createMemo(() => {
     const indicator = state().indicator || DEFAULT_INDICATOR;
     const seconds = countdownSeconds(state().countdown);
@@ -145,7 +145,7 @@ function SidebarView(props: { api: any; sessionID?: string }) {
   return (
     <Show when={visible()}>
       <box flexDirection="column">
-        <box flexDirection="row" gap={1} onMouseDown={toggleExpanded}>
+        <box flexDirection="row" gap={1} onMouseUp={toggleExpanded}>
           <text fg={theme().text}>
             <b>{expanded() ? "▼" : "▶"}</b>
           </text>
