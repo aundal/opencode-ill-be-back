@@ -6,6 +6,7 @@ const PLUGIN_ID = "ill-be-back-sidebar";
 const DEFAULT_STATUS = "Status: Idle\nLast Ping: -\nLast Ping Time: -\nLast Ping Proof: -\n\nSession: 0.00 USD (0 pings)\nTotal: 0.00 USD (0 pings)";
 const DEFAULT_COUNTDOWN = "-:--";
 const DEFAULT_INDICATOR = "●";
+const DEFAULT_INTERVAL_SECONDS = 240;
 const REFRESH_MS = 1000;
 const EXPANDED_KV_KEY = "ill_be_back_expanded";
 const VISIBLE_KV_KEY = "ill_be_back_visible";
@@ -17,7 +18,10 @@ const SESSION_DATA_PREFIX = "__illBeBackSessionData:";
 type SidebarState = {
   status: string;
   visible?: boolean;
-  countdown?: string;
+  lastActivityAt: number;
+  intervalSeconds: number;
+  testCountdownSeconds: number;
+  shortTimer: boolean;
   indicator?: string;
 };
 
@@ -38,13 +42,19 @@ async function readState(api: any, sessionID?: string) {
     const file = Bun.file(`${String(configDir).replace(/[\\/]+$/, "")}/ill-be-back-state.json`);
     if (!(await file.exists())) return;
     const data = await file.json();
-    const status = sessionID ? data?.[sessionDataKey(sessionID, "__sidebarStatus")] : data?.__sidebarStatus;
-    const countdown = sessionID ? data?.[sessionDataKey(sessionID, "__sidebarCountdown")] : data?.__sidebarCountdown;
-    const indicator = sessionID ? data?.[sessionDataKey(sessionID, "__sidebarIndicator")] : data?.__sidebarIndicator;
+    const slot = (key: string) => (sessionID ? data?.[sessionDataKey(sessionID, key)] : undefined);
+    const status = slot("__sidebarStatus") ?? data?.__sidebarStatus;
+    const indicator = slot("__sidebarIndicator") ?? data?.__sidebarIndicator;
+    const lastActivityAt = Number.parseInt(slot("__lastActivityAt") ?? data?.__lastActivityAt ?? "0", 10) || 0;
+    const intervalSeconds = Number.parseInt(data?.__intervalSeconds ?? String(DEFAULT_INTERVAL_SECONDS), 10) || DEFAULT_INTERVAL_SECONDS;
+    const testCountdownSeconds = Number.parseInt(slot("__testCountdownSeconds") ?? "", 10) || 0;
     return {
       status: typeof status === "string" ? status : DEFAULT_STATUS,
       visible: data?.__sidebarVisible !== "false",
-      countdown: typeof countdown === "string" ? countdown : DEFAULT_COUNTDOWN,
+      lastActivityAt,
+      intervalSeconds,
+      testCountdownSeconds,
+      shortTimer: data?.__sidebarShortTimer === "true",
       indicator: typeof indicator === "string" ? indicator : DEFAULT_INDICATOR,
     } satisfies SidebarState;
   } catch {
@@ -86,19 +96,29 @@ function splitMoneyLine(line: string) {
   };
 }
 
-function countdownSeconds(value: string | undefined) {
-  if (!value || value === DEFAULT_COUNTDOWN) return 0;
-  const full = /^(\d+):(\d{2})$/.exec(value);
-  if (full) return Number(full[1]) * 60 + Number(full[2]);
-  const short = /^(\d+)s$/.exec(value);
-  if (short) return Number(short[1]);
-  const minutes = /^(\d+)m$/.exec(value);
-  if (minutes) return Number(minutes[1]) * 60;
-  return 0;
+function formatFullCountdown(seconds: number): string {
+  const minutes = Math.floor(seconds / 60).toString().padStart(2, "0");
+  const rest = (seconds % 60).toString().padStart(2, "0");
+  return `${minutes}:${rest}`;
+}
+
+function formatShortCountdown(seconds: number): string {
+  if (seconds > 59) return `${Math.ceil(seconds / 60)}m`;
+  return `${seconds}s`;
+}
+
+function countdownFrom(state: SidebarState): { text: string; secondsLeft: number } {
+  if (state.testCountdownSeconds > 0) {
+    return { text: state.shortTimer ? formatShortCountdown(state.testCountdownSeconds) : formatFullCountdown(state.testCountdownSeconds), secondsLeft: state.testCountdownSeconds };
+  }
+  if (state.lastActivityAt <= 0) return { text: DEFAULT_COUNTDOWN, secondsLeft: 0 };
+  const elapsedSeconds = Math.floor(Date.now() / 1000) - Math.floor(state.lastActivityAt / 1000);
+  const secondsLeft = Math.max(0, state.intervalSeconds - elapsedSeconds);
+  return { text: state.shortTimer ? formatShortCountdown(secondsLeft) : formatFullCountdown(secondsLeft), secondsLeft };
 }
 
 function SidebarView(props: { api: any; sessionID?: string }) {
-  const [state, setState] = createSignal<SidebarState>({ status: DEFAULT_STATUS, visible: true, countdown: DEFAULT_COUNTDOWN, indicator: DEFAULT_INDICATOR });
+  const [state, setState] = createSignal<SidebarState>({ status: DEFAULT_STATUS, visible: true, lastActivityAt: 0, intervalSeconds: DEFAULT_INTERVAL_SECONDS, testCountdownSeconds: 0, shortTimer: false, indicator: DEFAULT_INDICATOR });
   const [expanded, setExpanded] = createSignal(false);
 
   onMount(() => {
@@ -126,11 +146,11 @@ function SidebarView(props: { api: any; sessionID?: string }) {
   const theme = () => props.api.theme.current;
   const lines = createMemo(() => (state().status || DEFAULT_STATUS).split("\n").filter(Boolean));
   const visible = createMemo(() => state().visible !== false && props.api.kv?.get?.(VISIBLE_KV_KEY, true) !== false);
+  const countdown = createMemo(() => countdownFrom(state()));
   const indicatorColor = createMemo(() => {
     const indicator = state().indicator || DEFAULT_INDICATOR;
-    const seconds = countdownSeconds(state().countdown);
-    if (indicator === DEFAULT_INDICATOR || seconds <= 0) return "black";
-    if (seconds <= 60) return "yellow";
+    if (indicator === DEFAULT_INDICATOR || countdown().secondsLeft <= 0) return "black";
+    if (countdown().secondsLeft <= 60) return "yellow";
     return "green";
   });
 
@@ -150,7 +170,7 @@ function SidebarView(props: { api: any; sessionID?: string }) {
             <b>{expanded() ? "▼" : "▶"}</b>
           </text>
           <text fg={theme().text}>
-            <b>{`I'll Be Back (${state().countdown || DEFAULT_COUNTDOWN}) `}</b>
+            <b>{`I'll Be Back (${countdown().text}) `}</b>
             <span style={{ fg: indicatorColor() }}><b>{state().indicator || DEFAULT_INDICATOR}</b></span>
           </text>
         </box>
