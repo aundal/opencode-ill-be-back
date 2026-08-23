@@ -38,9 +38,9 @@ async function readState(api: any, sessionID?: string) {
     const file = Bun.file(`${String(configDir).replace(/[\\/]+$/, "")}/ill-be-back-state.json`);
     if (!(await file.exists())) return;
     const data = await file.json();
-    const status = sessionID && typeof data?.[sessionDataKey(sessionID, "__sidebarStatus")] === "string" ? data[sessionDataKey(sessionID, "__sidebarStatus")] : data?.__sidebarStatus;
-    const countdown = sessionID && typeof data?.[sessionDataKey(sessionID, "__sidebarCountdown")] === "string" ? data[sessionDataKey(sessionID, "__sidebarCountdown")] : data?.__sidebarCountdown;
-    const indicator = sessionID && typeof data?.[sessionDataKey(sessionID, "__sidebarIndicator")] === "string" ? data[sessionDataKey(sessionID, "__sidebarIndicator")] : data?.__sidebarIndicator;
+    const status = sessionID ? data?.[sessionDataKey(sessionID, "__sidebarStatus")] : data?.__sidebarStatus;
+    const countdown = sessionID ? data?.[sessionDataKey(sessionID, "__sidebarCountdown")] : data?.__sidebarCountdown;
+    const indicator = sessionID ? data?.[sessionDataKey(sessionID, "__sidebarIndicator")] : data?.__sidebarIndicator;
     return {
       status: typeof status === "string" ? status : DEFAULT_STATUS,
       visible: data?.__sidebarVisible !== "false",
@@ -125,7 +125,7 @@ function SidebarView(props: { api: any; sessionID?: string }) {
 
   const theme = () => props.api.theme.current;
   const lines = createMemo(() => (state().status || DEFAULT_STATUS).split("\n").filter(Boolean));
-  const visible = createMemo(() => state().visible !== false);
+  const visible = createMemo(() => state().visible !== false && props.api.kv?.get?.(VISIBLE_KV_KEY, true) !== false);
   const indicatorColor = createMemo(() => {
     const indicator = state().indicator || DEFAULT_INDICATOR;
     const seconds = countdownSeconds(state().countdown);
@@ -145,7 +145,7 @@ function SidebarView(props: { api: any; sessionID?: string }) {
   return (
     <Show when={visible()}>
       <box flexDirection="column">
-        <box flexDirection="row" gap={1} onMouseUp={toggleExpanded}>
+        <box flexDirection="row" gap={1} onMouseDown={toggleExpanded}>
           <text fg={theme().text}>
             <b>{expanded() ? "▼" : "▶"}</b>
           </text>
