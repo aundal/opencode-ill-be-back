@@ -1,5 +1,6 @@
 import type { Plugin } from "@opencode-ai/plugin";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -11,6 +12,9 @@ const TEST_PRECISION_MINUTES = 10 / 60;
 const CACHE_TIMEOUT_SAFETY_FACTOR = 0.9;
 const DEBUG = false;
 const HIDDEN_AGENTS = new Set(["compaction", "title"]);
+const SESSION_WRITE_CLAIM_TTL_MS = 5_000;
+const SESSION_PRUNE_TTL_MS = 24 * 60 * 60 * 1000;
+const BOOT_ID = randomUUID();
 
 const STATUS_KEY = "__sidebarStatus";
 const COUNTDOWN_KEY = "__sidebarCountdown";
@@ -33,6 +37,8 @@ const BASELINE_CONTEXT_KEY = "__illBeBackBaselineContextTokens";
 const LAST_REAL_ASSISTANT_PROMPT_KEY = "__illBeBackLastRealAssistantPromptTokens";
 const TEST_RESULT_KEY = "__illBeBackTimeoutTestResult";
 const TEST_TIMEOUT_SECONDS_KEY = "__illBeBackMeasuredTimeoutSeconds";
+const WRITER_BOOT_KEY = "__writerBootID";
+const WRITTEN_AT_KEY = "__writtenAt";
 const CATALOG_URL = "https://models.dev/catalog.json";
 const PING_MARKER = "[UN1QU3M2G]";
 const PING_PREFIX = `I'll Be Back - Ping ${PING_MARKER} `;
@@ -73,6 +79,7 @@ type SessionRuntime = {
   timeoutTestFirstMissMinutes: number;
   timeoutTestBestCachedMinutes: number;
   timeoutTestBaselineTokens: number;
+  lastEventAt: number;
 };
 
 type ModelCost = {
@@ -169,6 +176,7 @@ class IllBeBackController {
   private readonly client: any;
   private readonly state: SharedState;
   private readonly sessionRuntimes = new Map<string, SessionRuntime>();
+  private readonly freshDisplays = new Map<string, { status: string; countdown: string; indicator: string }>();
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private activeSessionID: string | null;
   private activeModel: { providerID: string; modelID: string } | null = null;
@@ -250,6 +258,7 @@ class IllBeBackController {
       const sessionID = this.getEventSessionID(event);
       if (sessionID) {
         this.activateSession(sessionID);
+        this.touchSessionRuntime(sessionID);
         this.writeState();
       }
     }
@@ -257,6 +266,7 @@ class IllBeBackController {
     if (event?.type === "message.updated" && info) {
       const previousActiveSessionID = this.activeSessionID;
       this.captureMessage(info);
+      if (info.sessionID) this.touchSessionRuntime(info.sessionID);
 
       if (info.role === "assistant" && typeof info.tokens?.input === "number" && info.tokens.input > 0 && !HIDDEN_AGENTS.has(String(info.agent ?? ""))) {
         this.currentContextSize = info.tokens.input;
@@ -341,6 +351,11 @@ class IllBeBackController {
     return undefined;
   }
 
+  private touchSessionRuntime(sessionID: string): void {
+    const runtime = this.sessionRuntimes.get(sessionID);
+    if (runtime) runtime.lastEventAt = Date.now();
+  }
+
   private activateSession(sessionID: string): void {
     if (this.activeSessionID === sessionID) {
       if (!this.sessionRuntimes.has(sessionID)) this.sessionRuntimes.set(sessionID, this.captureRuntime());
@@ -394,6 +409,7 @@ class IllBeBackController {
       timeoutTestFirstMissMinutes: 0,
       timeoutTestBestCachedMinutes: 0,
       timeoutTestBaselineTokens: 0,
+      lastEventAt: Date.now(),
     };
   }
 
@@ -431,6 +447,7 @@ class IllBeBackController {
       timeoutTestFirstMissMinutes: this.timeoutTestFirstMissMinutes,
       timeoutTestBestCachedMinutes: this.timeoutTestBestCachedMinutes,
       timeoutTestBaselineTokens: this.timeoutTestBaselineTokens,
+      lastEventAt: this.sessionRuntimes.get(this.activeSessionID ?? "")?.lastEventAt ?? Date.now(),
     };
   }
 
@@ -520,6 +537,11 @@ class IllBeBackController {
   private async onTick(): Promise<void> {
     this.processAction();
 
+    const now = Date.now();
+    for (const [sessionID, runtime] of this.sessionRuntimes) {
+      if (now - runtime.lastEventAt > SESSION_PRUNE_TTL_MS) this.sessionRuntimes.delete(sessionID);
+    }
+
     this.storeCurrentRuntime();
     const sessionIDs = new Set(this.sessionRuntimes.keys());
 
@@ -531,6 +553,7 @@ class IllBeBackController {
       this.applyRuntime(runtime);
       await this.onSessionTick();
       this.storeCurrentRuntime();
+      this.freshDisplays.set(sessionID, this.computeDisplay());
       this.activeSessionID = previousActiveSessionID;
     }
 
@@ -972,9 +995,7 @@ class IllBeBackController {
     }
   }
 
-  private writeState(): void {
-    this.saveSessionAccounting();
-
+  private computeDisplay(): { status: string; countdown: string; indicator: string } {
     const debugLines = DEBUG
       ? [`Status: ${this.currentStatus}`, `Last Ping: ${this.lastPingLabel}`, `Last Ping Time: ${this.lastPingTime}`, `Last Ping Proof: ${this.lastPingProof}`, ""]
       : [];
@@ -998,14 +1019,12 @@ class IllBeBackController {
       ? "00:00"
       : "-:--";
     const indicator = this.timeoutTestActive ? "● test" : this.awayModeActive ? `● ${Math.max(0, this.maxPings - this.pingCount)}` : "●";
-    this.state[STATUS_KEY] = status;
-    this.state[COUNTDOWN_KEY] = countdown;
-    this.state[INDICATOR_KEY] = indicator;
-    if (this.activeSessionID) {
-      this.state[sessionDataKey(this.activeSessionID, STATUS_KEY)] = status;
-      this.state[sessionDataKey(this.activeSessionID, COUNTDOWN_KEY)] = countdown;
-      this.state[sessionDataKey(this.activeSessionID, INDICATOR_KEY)] = indicator;
-    }
+    return { status, countdown, indicator };
+  }
+
+  private writeState(): void {
+    this.saveSessionAccounting();
+
     if (!this.state[VISIBLE_KEY]) this.state[VISIBLE_KEY] = "true";
     if (!this.state[SHORT_TIMER_KEY]) this.state[SHORT_TIMER_KEY] = "false";
     if (this.activeSessionID) this.state[ACTIVE_SESSION_KEY] = this.activeSessionID;
@@ -1019,20 +1038,28 @@ class IllBeBackController {
     this.state[BASELINE_CONTEXT_KEY] = String(this.baselineContextTokens);
     this.state[LAST_REAL_ASSISTANT_PROMPT_KEY] = String(this.lastRealAssistantPromptTokens);
     this.state[TEST_TIMEOUT_SECONDS_KEY] = String(this.measuredTimeoutSeconds);
-    const managedSessions = new Set(this.sessionRuntimes.keys());
-    const merged: SharedState = {};
-    for (const [key, value] of Object.entries(loadState())) {
-      if (key.startsWith(SESSION_DATA_PREFIX)) {
-        const sessionID = key.slice(SESSION_DATA_PREFIX.length).split(":")[0];
-        if (!managedSessions.has(sessionID)) merged[key] = value;
-      } else {
-        merged[key] = value;
-      }
+
+    const now = Date.now();
+    const merged: SharedState = loadState();
+    for (const [sessionID, fresh] of this.freshDisplays) {
+      const writerKey = sessionDataKey(sessionID, WRITER_BOOT_KEY);
+      const writtenAtKey = sessionDataKey(sessionID, WRITTEN_AT_KEY);
+      const writable = merged[writerKey] === BOOT_ID || now - Number(merged[writtenAtKey] ?? 0) > SESSION_WRITE_CLAIM_TTL_MS;
+      if (!writable) continue;
+      merged[sessionDataKey(sessionID, STATUS_KEY)] = fresh.status;
+      merged[sessionDataKey(sessionID, COUNTDOWN_KEY)] = fresh.countdown;
+      merged[sessionDataKey(sessionID, INDICATOR_KEY)] = fresh.indicator;
+      merged[writerKey] = BOOT_ID;
+      merged[writtenAtKey] = String(now);
     }
     for (const [key, value] of Object.entries(this.state)) {
-      if (!key.startsWith(SESSION_DATA_PREFIX) || managedSessions.has(key.slice(SESSION_DATA_PREFIX.length).split(":")[0])) {
-        merged[key] = value;
-      }
+      if (!key.startsWith(SESSION_DATA_PREFIX)) merged[key] = value;
+    }
+    const activeFresh = this.activeSessionID ? this.freshDisplays.get(this.activeSessionID) : undefined;
+    if (activeFresh) {
+      merged[STATUS_KEY] = activeFresh.status;
+      merged[COUNTDOWN_KEY] = activeFresh.countdown;
+      merged[INDICATOR_KEY] = activeFresh.indicator;
     }
     saveState(merged);
   }
